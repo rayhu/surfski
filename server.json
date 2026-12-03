@@ -1,0 +1,77 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.rayhu/surfski",
+  "title": "Surfski",
+  "description": "Self-hosted remote MCP server: search, read and draft across many Gmail / Workspace mailboxes",
+  "websiteUrl": "https://surfski.io",
+  "repository": {
+    "url": "https://github.com/rayhu/surfski",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/rayhu/surfski:v0.1.1",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:{PORT}/mcp"
+      },
+      "environmentVariables": [
+        {
+          "name": "BASE_URL",
+          "description": "Public HTTPS URL the server is reached at, behind a TLS reverse proxy (e.g. https://mcp.example.com)",
+          "isRequired": true
+        },
+        {
+          "name": "GOOGLE_CLIENT_ID",
+          "description": "OAuth client ID of your own Google Cloud project",
+          "isRequired": true
+        },
+        {
+          "name": "GOOGLE_CLIENT_SECRET",
+          "description": "OAuth client secret of your own Google Cloud project",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "ALLOWED_USERS",
+          "description": "Comma-separated Google primary addresses allowed to sign in (or set ALLOWED_DOMAINS)"
+        },
+        {
+          "name": "ALLOWED_DOMAINS",
+          "description": "Comma-separated Workspace domains allowed to sign in (or set ALLOWED_USERS)"
+        },
+        {
+          "name": "JWT_SIGNING_KEY",
+          "description": "Generate with scripts/gen_secrets.py",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "STORAGE_ENCRYPTION_KEY",
+          "description": "Generate with scripts/gen_secrets.py",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "TOKEN_ENCRYPTION_KEY",
+          "description": "Generate with scripts/gen_secrets.py",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "STATE_SECRET",
+          "description": "Generate with scripts/gen_secrets.py",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "PORT",
+          "description": "Port the server listens on inside the container",
+          "default": "8000"
+        }
+      ]
+    }
+  ]
+}

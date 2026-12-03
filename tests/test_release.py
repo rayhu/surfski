@@ -1,6 +1,7 @@
 """Versioning and release tooling (#11)."""
 
 import importlib.util
+import re
 import subprocess
 import sys
 import tomllib
@@ -110,9 +111,10 @@ def test_changelog_script_cli(tmp_path):
 def test_repo_changelog_has_unreleased_and_current_version():
     m = load_script()
     text = (ROOT / "CHANGELOG.md").read_text()
-    assert m.section(text, "Unreleased")
+    # Right after a release, [Unreleased] is present but empty (RELEASING.md step 2).
+    assert re.search(r"^## \[Unreleased\]\s*$", text, re.M)
     body = m.section(text, PYPROJECT_VERSION)
-    assert body and "### Added" in body and "### Security" in body
+    assert body and "### " in body
 
 
 # ---------------------------------------------------------------- redaction (#10 leftover)
@@ -136,3 +138,16 @@ def test_redaction_keeps_harmless_text():
     assert redact("the bearer of good news") == "the bearer of good news"
     assert redact("authorization required") == "authorization required"
     assert redact("headers={'accept': '*/*'}") == "headers={'accept': '*/*'}"
+
+
+def test_server_json_matches_version_and_image_label():
+    """server.json (MCP Registry) must track pyproject and the image's ownership label."""
+    import json
+
+    data = json.loads((ROOT / "server.json").read_text())
+    assert data["name"] == "io.github.rayhu/surfski"
+    assert len(data["description"]) <= 100  # Registry schema limit
+    assert data["version"] == PYPROJECT_VERSION
+    assert data["packages"][0]["identifier"] == f"ghcr.io/rayhu/surfski:v{PYPROJECT_VERSION}"
+    label = 'LABEL io.modelcontextprotocol.server.name="io.github.rayhu/surfski"'
+    assert label in (ROOT / "Dockerfile").read_text()

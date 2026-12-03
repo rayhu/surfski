@@ -7,7 +7,8 @@ Surfski uses [Semantic Versioning](https://semver.org). The version lives in exa
 ## Steps
 
 1. **Bump the version.** On a branch, set `version = "X.Y.Z"` in `pyproject.toml` and run `uv lock`
-   so `uv.lock` records it.
+   so `uv.lock` records it. In `server.json`, set `version` to `X.Y.Z` and the package
+   `identifier` to `ghcr.io/rayhu/surfski:vX.Y.Z`.
 2. **Move the changelog.** In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`
    (today's date), add a fresh empty `## [Unreleased]` above it, and check the entries read well as
    release notes. Check it renders: `python3 scripts/changelog_section.py X.Y.Z`.
@@ -26,10 +27,13 @@ Surfski uses [Semantic Versioning](https://semver.org). The version lives in exa
    - runs the full CI;
    - builds and pushes `ghcr.io/rayhu/surfski:vX.Y.Z`, `:X.Y` and `:latest` (not `latest` for
      pre-releases) for amd64 and arm64;
+   - publishes `server.json` to the [official MCP Registry](https://registry.modelcontextprotocol.io)
+     as `io.github.rayhu/surfski`, logging in with GitHub OIDC (no secret to manage);
    - creates the GitHub Release `vX.Y.Z` with the changelog section as its notes.
 6. **Verify:** the Actions run is green, the image pulls
    (`docker pull ghcr.io/rayhu/surfski:vX.Y.Z` and `docker run --rm ghcr.io/rayhu/surfski:vX.Y.Z
-   surfski --version`), and the Release page shows the notes.
+   surfski --version`), the Release page shows the notes, and the Registry lists the version:
+   `curl -s 'https://registry.modelcontextprotocol.io/v0/servers?search=io.github.rayhu/surfski'`.
 7. **First release only:** GHCR packages start private. In GitHub → your profile → Packages →
    `surfski` → Package settings, set visibility to **Public** and link it to the repository.
 
@@ -39,4 +43,6 @@ Surfski uses [Semantic Versioning](https://semver.org). The version lives in exa
   fix `pyproject.toml` through a PR, and tag again.
 - **Image built but the Release step failed:** re-run the failed job from the Actions page; the
   image push is idempotent for the same tag.
+- **MCP Registry step failed** (e.g. the Registry was down): re-run that job. A version can be
+  published only once, so if it did go through, there is nothing to redo.
 - Never move a published tag; cut a new patch version instead.

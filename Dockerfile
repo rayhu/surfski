@@ -17,6 +17,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
 FROM python:3.14-slim AS runtime
+# Lets the official MCP Registry verify that this image belongs to io.github.rayhu/surfski.
+LABEL io.modelcontextprotocol.server.name="io.github.rayhu/surfski"
 RUN groupadd --system --gid 10001 app \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin app \
  && mkdir -p /data && chown 10001:10001 /data && chmod 700 /data

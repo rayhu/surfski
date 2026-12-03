@@ -1,6 +1,6 @@
 [project]
 name = "surfski"
-version = "0.1.0"
+version = "0.1.1"
 description = "Self-hosted remote MCP server for multi-account Gmail with per-user isolation"
 readme = "README.md"
 license = "MIT"

@@ -7,8 +7,18 @@ All notable changes to Surfski are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
+### Added
+
+- **Listed in the official MCP Registry** as `io.github.rayhu/surfski`. A new `server.json`
+  describes the OCI image and its environment variables, the image carries the
+  `io.modelcontextprotocol.server.name` label the Registry uses to verify ownership, and the
+  release workflow publishes each tagged version to the Registry with GitHub OIDC (no stored token).
+
 ### Changed
 
+- README: a Glama listing badge.
 - ROADMAP: a "Phase 2b: from user research" section with six new issues (#53–#58).
 
 ## [0.1.0] - 2026-10-21
