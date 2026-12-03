@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/rayhu/surfski/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rayhu/surfski/actions/workflows/ci.yml)
 
+[![Surfski MCP server](https://glama.ai/mcp/servers/rayhu/surfski/badges/card.svg)](https://glama.ai/mcp/servers/rayhu/surfski)
+
 **Many Gmail inboxes, one Claude connector.** · [surfski.io](https://surfski.io)
 
 Surfski is a small, self-hosted **remote MCP server**. You add it to Claude once as a custom connector.
