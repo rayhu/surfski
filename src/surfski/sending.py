@@ -44,6 +44,9 @@ PURPOSE_CAL_RAISE = "calendar-raise"
 # on the /send pages, and a mail continuation can't resume a calendar write.
 PURPOSE_SEND_INPUT = "send-input"
 PURPOSE_CAL_INPUT = "calendar-input"
+# Attachment download tokens: bearer credentials for one file, never valid on a page.
+PURPOSE_DOWNLOAD = "attachment-download"
+DOWNLOAD_TTL_SECONDS = 120
 
 
 class ActionError(Exception):
