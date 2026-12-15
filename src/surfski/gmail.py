@@ -29,6 +29,7 @@ from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseUpload
 
 from .htmltext import html_to_text  # noqa: F401  (re-exported)
+from .storage import StorageError
 
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 SUMMARY_HEADERS = ["Subject", "From", "Date"]
@@ -101,6 +102,15 @@ def build_service(
         )
         cache.put(owner, alias, creds.token, expiry)
     return build(api[0], api[1], credentials=creds, cache_discovery=False)
+
+
+def is_transient(exc: Exception) -> bool:
+    """Whether repeating the same Gmail call could succeed."""
+    if isinstance(exc, HttpError):
+        status = getattr(exc.resp, "status", None)
+        return status == 429 or (isinstance(status, int) and status >= 500)
+    # RefreshError: the mailbox needs relinking. GmailError: our own refusal.
+    return not isinstance(exc, (GmailError, RefreshError, StorageError))
 
 
 def map_google_error(exc: Exception, alias: str) -> GmailError:

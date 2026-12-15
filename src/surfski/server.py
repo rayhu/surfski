@@ -2540,20 +2540,27 @@ def create_app(
             hd = current_hd()
 
             def fn(svc, acct):
+                link = storage.link_id(owner, acct.alias)
+                if link is None:
+                    raise g.GmailError("this mailbox is no longer linked")
                 meta, raw = g.op_get_attachment_bytes(svc, message_id, attachment, config.attachment_max_bytes)
                 digest = hashlib.sha256(raw).hexdigest()
                 token = snd.issue_action(
                     storage, config.state_secret, owner=owner, alias=acct.alias, email=acct.email,
-                    purpose=snd.PURPOSE_DOWNLOAD, ttl=snd.DOWNLOAD_TTL_SECONDS,
-                    data={"message_id": message_id, "part": meta["part_id"] or attachment,
-                          "sha256": digest, "hd": hd},
+                    purpose=snd.PURPOSE_DOWNLOAD, ttl=snd.DOWNLOAD_TTL_SECONDS, link=link,
+                    # A root part has an empty part_id, and attachment_ids can change per
+                    # fetch, so the filename is the stable fallback.
+                    data={"message_id": message_id, "part": meta["part_id"] or meta["filename"] or attachment,
+                          "sha256": digest, "hd": hd, "link": link, "tries": 0},
                 )
                 url = f"{config.base_url}/attachments/download"
                 return {
                     "filename": meta["filename"], "mime_type": meta["mime_type"], "size": len(raw),
                     "sha256": digest, "url": url, "method": "POST", "token": token,
                     "expires_in": snd.DOWNLOAD_TTL_SECONDS, "single_use": True,
-                    "curl": f"curl -fsS -X POST -H 'Authorization: Bearer {token}' -o OUTPUT_PATH '{url}'",
+                    # The header goes in on stdin: process arguments are visible to other local users.
+                    "curl": f"printf 'Authorization: Bearer %s' '{token}' | "
+                            f"curl -fsS -X POST -H @- -o OUTPUT_PATH '{url}'",
                 }
 
             return await gmail_call(
@@ -3056,6 +3063,10 @@ def create_app(
                                      media_type="text/plain; version=0.0.4; charset=utf-8")
 
     if config.attachment_downloads:
+        # Own small pool: downloads can't take the worker threads the tools use, and few
+        # large files are in memory at once.
+        download_slots = anyio.CapacityLimiter(2)
+
         # POST with the token in a header: link previews and HEAD probes can't use it up, and
         # it never appears in a URL that a proxy might log.
         @mcp.custom_route("/attachments/download", methods=["POST"], include_in_schema=False)
@@ -3065,49 +3076,55 @@ def create_app(
             if scheme.lower() != "bearer" or not token.strip():
                 return PlainTextResponse("missing download token\n", 401,
                                          headers={**no_store, "WWW-Authenticate": "Bearer"})
-            refused = "this download is invalid, expired or already used; ask Claude for a new one"
 
             def work():
                 p = snd.verify_action(config.state_secret, token.strip(), snd.PURPOSE_DOWNLOAD)
-                owner, alias = p["o"], p["a"]
-                data = snd.token_data(storage.peek_action_token(
-                    p["n"], owner, alias, snd.PURPOSE_DOWNLOAD, int(time.time())))
-                if data is None or not config.is_allowed(owner, email_verified=True, hd=data.get("hd")):
-                    raise snd.ActionError(refused)
-                try:
-                    acct = storage.get_account(owner, alias)
-                except (AccountNotFound, ValueError):
-                    raise snd.ActionError(refused) from None
-                if acct.email != p["e"]:
-                    raise snd.ActionError(refused)
+                owner, alias, purpose = p["o"], p["a"], snd.PURPOSE_DOWNLOAD
+                # Claimed before any Gmail call, so parallel requests cause one fetch, not many.
+                data = snd.token_data(storage.consume_action_token(p["n"], owner, alias, purpose, int(time.time())))
+                if (data is None or storage.link_id(owner, alias) != data["link"]
+                        or not config.is_allowed(owner, email_verified=True, hd=data.get("hd"))):
+                    raise snd.ActionError("refused")
                 detail = f"message={data['message_id']}"
                 try:
                     meta, raw = g.op_get_attachment_bytes(
                         make_service(owner, alias), data["message_id"], data["part"], config.attachment_max_bytes)
                     if hashlib.sha256(raw).hexdigest() != data["sha256"]:
-                        raise g.GmailError("the attachment no longer matches; ask Claude for a new download")
+                        raise g.GmailError("attachment changed")
                 except Exception as err:
+                    if not isinstance(err, g.GmailError):
+                        metrics.gmail_error(err)
+                    if "relink" in str(g.map_google_error(err, alias)):
+                        drop_tokens(owner, alias)
                     if storage.account_exists(owner, alias):
                         write_audit(storage, owner, "attachment_download", alias,
                                     f"{detail} err={type(err).__name__}", False)
-                    raise
-                # Burned only once the file is in hand, so a Gmail failure can be retried.
-                # Atomic: of two parallel requests only one gets the file.
-                if storage.consume_action_token(
-                        p["n"], owner, alias, snd.PURPOSE_DOWNLOAD, int(time.time())) is None:
-                    raise snd.ActionError(refused)
+                    data["tries"] += 1
+                    if (g.is_transient(err) and data["tries"] < snd.DOWNLOAD_MAX_TRIES
+                            and storage.restore_action_token(p["n"], owner, alias, purpose, int(time.time()),
+                                                             json.dumps(data), data["link"])):
+                        raise
+                    raise g.GmailError("gone") from None
+                # Unlinked or relinked while we were fetching: don't hand the file over.
+                if storage.link_id(owner, alias) != data["link"]:
+                    raise snd.ActionError("refused")
                 write_audit(storage, owner, "attachment_download", alias, f"{detail} size={len(raw)}", True)
                 return meta, raw
 
             try:
-                meta, raw = await anyio.to_thread.run_sync(work)
+                meta, raw = await anyio.to_thread.run_sync(work, limiter=download_slots)
             except snd.ActionError:
-                return PlainTextResponse(refused + "\n", 403, headers=no_store)
+                return PlainTextResponse("this download is invalid, expired or already used; "
+                                         "ask Claude for a new one\n", 403, headers=no_store)
+            except g.GmailError:
+                return PlainTextResponse("this attachment can't be downloaded with this token any more; "
+                                         "ask Claude for a new one\n", 410, headers=no_store)
             except Exception as err:  # noqa: BLE001
                 log.warning("attachment download failed: %s", type(err).__name__)
                 return PlainTextResponse("couldn't fetch the attachment from Gmail; try again\n", 502,
                                          headers=no_store)
-            name = quote(meta["filename"] or "attachment", safe="", errors="replace")
+            # Bounded: the sender picks the name, and proxies limit header size.
+            name = quote((meta["filename"] or "attachment")[:150], safe="", errors="replace")
             return Response(raw, media_type="application/octet-stream", headers={
                 **no_store, "Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
 

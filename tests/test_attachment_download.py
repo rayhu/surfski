@@ -1,6 +1,8 @@
 """create_attachment_download: original bytes over a short-lived, single-use POST."""
 
+import concurrent.futures as cf
 import hashlib
+import threading
 import time
 
 import pytest
@@ -10,8 +12,10 @@ from starlette.testclient import TestClient
 from surfski import sending as snd
 from surfski.config import ConfigError, load_config
 from surfski.server import create_app
+from surfski.storage import AccountNotFound
 
 from .conftest import make_env
+from .fakes import StrictGmail
 from .test_attachments import FILES, Mailbox
 from .test_server import ALICE, BOB, call, who  # noqa: F401  (fixture re-export)
 
@@ -100,7 +104,8 @@ async def test_unlink_relink_and_changed_file_refused(app, web, who, storage, bo
     storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
     token = (await mint(app))["token"]
     box.set_files({**FILES, "report.pdf": ("application/pdf", b"changed", None)})
-    assert fetch(web, token).status_code == 502
+    assert fetch(web, token).status_code == 410
+    assert fetch(web, token).status_code == 403
 
 
 async def test_gmail_failure_does_not_spend_the_token(app, web, who, box, monkeypatch):
@@ -145,3 +150,127 @@ async def test_off_by_default(config, storage, who):
 def test_config_rejects_junk(tmp_path):
     with pytest.raises(ConfigError, match="ATTACHMENT_DOWNLOADS"):
         load_config(make_env(tmp_path, ATTACHMENT_DOWNLOADS="maybe"))
+
+
+async def test_relink_to_the_same_address_kills_the_token(app, web, who, storage):
+    token = (await mint(app))["token"]
+    storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+    assert fetch(web, token).status_code == 403
+
+
+async def test_relink_during_download_withholds_the_file(app, web, who, storage, box, monkeypatch):
+    token = (await mint(app))["token"]
+    orig = box.attachment
+
+    def relinks(**kw):
+        storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+        return orig(**kw)
+
+    monkeypatch.setattr(box, "attachment", relinks)
+    resp = fetch(web, token)
+    assert resp.status_code == 403 and PDF not in resp.content
+
+
+@pytest.mark.parametrize("how", ["purge", "unlink", "relink"])
+async def test_losing_the_link_while_minting_leaves_no_token(app, who, storage, box, monkeypatch, how):
+    orig = box.attachment
+
+    def during(**kw):
+        if how == "purge":
+            storage.purge_owner(ALICE)
+        elif how == "unlink":
+            storage.delete_account(ALICE, "work")
+        else:
+            storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+        return orig(**kw)
+
+    monkeypatch.setattr(box, "attachment", during)
+    with pytest.raises(ToolError, match="unlinked or relinked"):
+        await mint(app)
+    assert storage._conn.execute("SELECT COUNT(*) FROM action_tokens").fetchone()[0] == 0
+
+
+async def test_unlink_during_failed_fetch_does_not_revive_the_token(app, web, who, storage, box, monkeypatch):
+    token = (await mint(app))["token"]
+
+    def unlinks(**kw):
+        storage.delete_account(ALICE, "work")
+        raise OSError("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(box, "attachment", unlinks)
+        assert fetch(web, token).status_code == 410
+    storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+    assert fetch(web, token).status_code == 403
+
+
+async def test_parallel_requests_cause_one_fetch(app, web, who, box, monkeypatch):
+    token = (await mint(app))["token"]
+    orig, lock, fetches = box.attachment, threading.Lock(), []
+
+    def slow(**kw):
+        with lock:
+            fetches.append(1)
+        time.sleep(0.3)
+        return orig(**kw)
+
+    monkeypatch.setattr(box, "attachment", slow)
+    with web, cf.ThreadPoolExecutor(20) as ex:
+        codes = list(ex.map(lambda _: fetch(web, token).status_code, range(20)))
+    assert codes.count(200) == 1 and codes.count(403) == 19 and len(fetches) == 1
+
+
+async def test_failed_tries_are_capped(app, web, who, box, monkeypatch):
+    token = (await mint(app))["token"]
+    calls = []
+
+    def down(**kw):
+        calls.append(1)
+        raise OSError("down")
+
+    monkeypatch.setattr(box, "attachment", down)
+    codes = [fetch(web, token).status_code for _ in range(6)]
+    assert codes == [502, 502, 410, 403, 403, 403] and len(calls) == snd.DOWNLOAD_MAX_TRIES
+
+
+async def test_root_attachment_with_rotating_ids(app, web, who, box, monkeypatch):
+    n = []
+
+    def get(**kw):
+        n.append(1)
+        return {"id": "m1", "payload": {"partId": "", "mimeType": "application/pdf", "filename": "report.pdf",
+                                        "headers": [], "body": {"size": len(PDF), "attachmentId": f"rot{len(n)}-5"}}}
+
+    monkeypatch.setattr(box, "service", lambda: StrictGmail(
+        {"users.messages.get": get, "users.messages.attachments.get": box.attachment}))
+    r = await mint(app, "rot1-5")
+    assert fetch(web, r["token"]).content == PDF
+
+
+async def test_non_ascii_token_is_refused(app, web, who):
+    assert web.post(PATH, headers={"Authorization": b"Bearer abc.\xe9"}).status_code == 403
+
+
+async def test_long_filename_header_is_bounded(app, web, who, box):
+    box.set_files({"\u534e" * 5000 + ".pdf": ("application/pdf", PDF, None)})
+    resp = fetch(web, (await mint(app, "1"))["token"])
+    assert resp.content == PDF and len(resp.headers["content-disposition"]) < 2000
+
+
+async def test_works_with_auth_enabled(app, who, storage, box, caplog):
+    caplog.set_level("DEBUG")
+    token = (await mint(app))["token"]
+    secured = create_app(app.surfski["config"], storage=storage, with_auth=True,
+                         service_factory=lambda o, a: box.service())
+    with TestClient(secured.http_app()) as web:
+        assert fetch(web, token).content == PDF
+    assert token not in caplog.text
+
+
+def test_storage_rejects_a_stale_link(storage):
+    storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+    old = storage.link_id(ALICE, "work")
+    storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+    assert storage.link_id(ALICE, "work") != old
+    with pytest.raises(AccountNotFound):
+        storage.add_action_token("n", ALICE, "work", "p", int(time.time()) + 60, "{}", link=old)

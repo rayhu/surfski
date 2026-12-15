@@ -590,10 +590,44 @@ class Storage:
         c.execute("UPDATE action_tokens SET data = NULL WHERE exp < ? AND data IS NOT NULL", (now,))
         c.execute("DELETE FROM action_tokens WHERE exp < ?", (now - 86400,))
 
-    def add_action_token(
-        self, nonce: str, owner: str, alias: str, purpose: str, exp: int, data: str
-    ) -> None:
+    @staticmethod
+    def _link_id(c, owner: str, alias: str) -> str | None:
+        row = c.execute(
+            "SELECT refresh_token_enc FROM accounts WHERE owner = ? AND alias = ?", (owner, alias)
+        ).fetchone()
+        return hashlib.sha256(bytes(row["refresh_token_enc"])).hexdigest() if row else None
+
+    def link_id(self, owner: str, alias: str) -> str | None:
+        """Opaque id of the current link, or None if unlinked. Encryption is randomized, so
+        every link or relink gives a new id, even for the same mailbox and token."""
         with self._tx() as c:
+            return self._link_id(c, owner.lower(), alias)
+
+    def restore_action_token(
+        self, nonce: str, owner: str, alias: str, purpose: str, now: int, data: str, link: str
+    ) -> bool:
+        """Give back a token consumed for work that failed transiently. Refused if the
+        mailbox was unlinked, relinked or renamed meanwhile, so a killed token stays dead."""
+        owner = owner.lower()
+        with self._tx() as c:
+            if self._link_id(c, owner, alias) != link:
+                return False
+            cur = c.execute(
+                "UPDATE action_tokens SET used = 0, data = ? WHERE nonce = ? AND owner = ? AND alias = ? "
+                "AND purpose = ? AND used = 1 AND exp >= ?",
+                (self._seal(owner, data), nonce, owner, alias, purpose, now),
+            )
+            return cur.rowcount == 1
+
+    def add_action_token(
+        self, nonce: str, owner: str, alias: str, purpose: str, exp: int, data: str,
+        link: str | None = None,
+    ) -> None:
+        """With `link`, the token is stored only if that link is still current (same
+        transaction), so a purge or relink during slow work can't leave a live token."""
+        with self._tx() as c:
+            if link is not None and self._link_id(c, owner.lower(), alias) != link:
+                raise AccountNotFound(f"account '{alias}' was unlinked or relinked meanwhile; try again")
             self._expire_action_tokens(c)
             c.execute(
                 "INSERT INTO action_tokens (nonce, owner, alias, purpose, exp, used, data) "
