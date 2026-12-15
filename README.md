@@ -22,6 +22,8 @@ Tools: `list_accounts`, `link_account`, `relink_account`, `rename_account`, `unl
 `update_draft`, `delete_draft`, `list_addresses`, `set_address_label`, `set_default_from`, `forward_message`,
 `get_attachment`, `unsubscribe`, `export_my_data`, `delete_my_data`.
 With `SENDING_ENABLED=true` also: `send_draft`, `send_email`, `set_send_policy` (and `forward_message(send=true)`).
+With `ATTACHMENT_DOWNLOADS=true` also: `create_attachment_download`.
+
 With `TRIAGE_ENABLED=true` also: `enable_triage`, `disable_triage`, `mark_read`, `mark_unread`, `star`, `unstar`,
 `archive`, `move_to_inbox`, `apply_label`, `remove_label`, `create_label`, `trash`, `untrash` (see
 [Triage](#triage-opt-in)).
@@ -314,7 +316,8 @@ connector (Settings → Connectors). Nothing else is lost: linked mailboxes are 
 | `SEND_MAX_RECIPIENTS` | no | Unique to+cc+bcc recipients per message (default 10) |
 | `CONFIRM_CHANNEL` | no | How `confirm` sends are approved: `auto` (default: in the MCP client via elicitation when it supports it, or an input-required result on 2026-07-28 connections, else the confirm link) or `link` (always the confirm link) |
 | `ALLOWED_RECIPIENT_DOMAINS` | no | Comma-separated domains; if set, every recipient's domain must match one exactly |
-| `ATTACHMENT_MAX_MB` | no | Largest attachment `get_attachment` will download (default 15, max 25) |
+| `ATTACHMENT_MAX_MB` | no | Largest attachment `get_attachment` or `create_attachment_download` will fetch (default 15, max 25) |
+| `ATTACHMENT_DOWNLOADS` | no | `true` registers `create_attachment_download` and the `/attachments/download` endpoint for every allowed user (default `false`: attachment text only) |
 | `EXTRACT_SANDBOX` | no | `subprocess` (default): extract attachment text in a resource-limited child process; `inprocess`: in a server thread |
 | `EXTRACT_TIMEOUT_S` | no | Wall-clock limit per extraction; the child is killed after it (default 20, 1–120) |
 | `EXTRACT_MEMORY_MB` | no | Address-space limit of the extraction child (default 512, 128–8192; Linux) |
@@ -378,8 +381,16 @@ set -a; source ./local.env; set +a; uv run surfski
 - `get_attachment` downloads at most `ATTACHMENT_MAX_MB` (checked before download) and returns text
   only: text/CSV/JSON/XML/HTML, PDF (pypdf, first 200 pages, 15 s budget), DOCX/XLSX/PPTX (parsed from
   the zip with defusedxml; DTDs and entities refused; zip-bomb limits on entries, sizes and
-  compression ratio). Other types return metadata only; binary is never passed through. Audit rows
-  record message id, size and method, not the filename.
+  compression ratio). Other types return metadata only; this tool never passes binary through. Audit
+  rows record message id, size and method, not the filename.
+- **Original files (opt-in, `ATTACHMENT_DOWNLOADS=true`).** `create_attachment_download` returns a URL, a
+  token, the size and the sha256, so a client with a shell can save the file with `curl` without the bytes
+  passing through the model. The token works once, for 2 minutes, for that one attachment, and dies if the
+  mailbox is unlinked, renamed or relinked. It is used up before the file is sent, so a dropped connection
+  needs a new one; if Gmail fails temporarily it can be retried, up to 3 tries in all. It goes in the `Authorization` header of a POST, so link previews can't
+  use it up and it isn't in a URL. Files are never written to the server's disk. The token is a bearer
+  credential: there is no sign-in check, so whoever holds it first gets the file. That is why this is off
+  by default: a prompt injection in an email could try to make the model pass the token on.
 - **Extraction runs in a sandboxed subprocess** (`EXTRACT_SANDBOX=subprocess`, the default): each call
   starts a fresh `python -I -B -m surfski.extract_worker` (never a fork of the threaded server), sends
   the bytes on stdin and reads JSON from stdout. The child drops its own limits before touching the

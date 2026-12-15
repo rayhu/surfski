@@ -91,6 +91,7 @@ class Config:
     # delete_my_data: "delete" the caller's audit rows, or keep them "pseudonymize"d.
     audit_on_delete: str = "delete"
     attachment_max_bytes: int = 15 * 1024 * 1024
+    attachment_downloads: bool = False
     # Extra https ports the one-click unsubscribe POST may use (#17); 443 is always allowed.
     unsubscribe_allowed_ports: frozenset[int] = frozenset()
     # Opt-in mailbox triage (#8). Off by default: no triage tools, never gmail.modify.
@@ -270,6 +271,9 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         raise ConfigError("ATTACHMENT_MAX_MB must be a number") from e
     if not 0 < attachment_mb <= 25:
         raise ConfigError("ATTACHMENT_MAX_MB must be between 0 and 25")
+    attachment_downloads = env.get("ATTACHMENT_DOWNLOADS", "false").strip().lower()
+    if attachment_downloads not in ("true", "false", "1", "0", "yes", "no", ""):
+        raise ConfigError("ATTACHMENT_DOWNLOADS must be true or false")
     audit_on_delete = env.get("AUDIT_ON_DELETE", "delete").strip().lower() or "delete"
     if audit_on_delete not in ("delete", "pseudonymize"):
         raise ConfigError("AUDIT_ON_DELETE must be delete or pseudonymize")
@@ -361,6 +365,7 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         confirm_channel=confirm_channel,
         audit_on_delete=audit_on_delete,
         attachment_max_bytes=int(attachment_mb * 1024 * 1024),
+        attachment_downloads=attachment_downloads in ("true", "1", "yes"),
         unsubscribe_allowed_ports=unsub_ports,
         triage_enabled=triage_enabled in ("true", "1", "yes"),
         triage_daily_cap=triage_cap,

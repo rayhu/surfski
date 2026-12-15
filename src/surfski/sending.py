@@ -44,6 +44,10 @@ PURPOSE_CAL_RAISE = "calendar-raise"
 # on the /send pages, and a mail continuation can't resume a calendar write.
 PURPOSE_SEND_INPUT = "send-input"
 PURPOSE_CAL_INPUT = "calendar-input"
+# Attachment download tokens: bearer credentials for one file, never valid on a page.
+PURPOSE_DOWNLOAD = "attachment-download"
+DOWNLOAD_TTL_SECONDS = 120
+DOWNLOAD_MAX_TRIES = 3  # Gmail fetches one token may cause, counting transient failures
 
 
 class ActionError(Exception):
@@ -81,7 +85,7 @@ def verify_action(state_secret: bytes, token: str, purpose: str, now: float | No
     except ValueError:
         raise ActionError("this link is invalid") from None
     expected = _b64e(hmac.new(_action_key(state_secret), body.encode(), hashlib.sha256).digest())
-    if not hmac.compare_digest(expected, sig):
+    if not hmac.compare_digest(expected.encode(), sig.encode(errors="surrogatepass")):
         raise ActionError("this link is invalid")
     try:
         payload = json.loads(_b64d(body))
@@ -108,13 +112,15 @@ def issue_action(
     ttl: int = ACTION_TTL_SECONDS,
     now: float | None = None,
     bind: str | None = None,
+    link: str | None = None,
 ) -> str:
     """Store a single-use nonce (with server-side data) and return the signed token.
     `bind` (e.g. a payload hash) is signed into the token as "h" for the caller to
-    recheck against the server-side data."""
+    recheck against the server-side data. `link` (Storage.link_id) makes storing it
+    conditional on that link still being current."""
     nonce = secrets.token_urlsafe(24)
     exp = int(now or time.time()) + ttl
-    storage.add_action_token(nonce, owner, alias, purpose, exp, json.dumps(data))
+    storage.add_action_token(nonce, owner, alias, purpose, exp, json.dumps(data), link)
     payload = {"p": purpose, "o": owner.lower(), "a": alias, "e": email.lower(), "n": nonce, "x": exp}
     if bind is not None:
         payload["h"] = bind

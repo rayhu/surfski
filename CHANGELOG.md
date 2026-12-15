@@ -7,6 +7,11 @@ All notable changes to Surfski are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`create_attachment_download`** (opt-in, `ATTACHMENT_DOWNLOADS=true`): a single-use, 2-minute download of
+  an attachment's original file, with its size and sha256, for clients that can run `curl`.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added
