@@ -5,10 +5,14 @@ import hashlib
 import threading
 import time
 
+import httplib2
 import pytest
+from google.auth.exceptions import RefreshError
+from googleapiclient.errors import HttpError
 from fastmcp.exceptions import ToolError
 from starlette.testclient import TestClient
 
+from surfski import gmail as g
 from surfski import sending as snd
 from surfski.config import ConfigError, load_config
 from surfski.server import create_app
@@ -233,12 +237,13 @@ async def test_failed_tries_are_capped(app, web, who, box, monkeypatch):
     assert codes == [502, 502, 410, 403, 403, 403] and len(calls) == snd.DOWNLOAD_MAX_TRIES
 
 
-async def test_root_attachment_with_rotating_ids(app, web, who, box, monkeypatch):
+@pytest.mark.parametrize("name", ["report.pdf", "", " padded.pdf "])
+async def test_root_attachment_with_rotating_ids(app, web, who, box, monkeypatch, name):
     n = []
 
     def get(**kw):
         n.append(1)
-        return {"id": "m1", "payload": {"partId": "", "mimeType": "application/pdf", "filename": "report.pdf",
+        return {"id": "m1", "payload": {"partId": "", "mimeType": "application/pdf", "filename": name,
                                         "headers": [], "body": {"size": len(PDF), "attachmentId": f"rot{len(n)}-5"}}}
 
     monkeypatch.setattr(box, "service", lambda: StrictGmail(
@@ -274,3 +279,61 @@ def test_storage_rejects_a_stale_link(storage):
     assert storage.link_id(ALICE, "work") != old
     with pytest.raises(AccountNotFound):
         storage.add_action_token("n", ALICE, "work", "p", int(time.time()) + 60, "{}", link=old)
+
+
+def http_error(status, reason=""):
+    body = f'{{"error": {{"errors": [{{"reason": "{reason}"}}]}}}}'.encode()
+    return HttpError(httplib2.Response({"status": status}), body)
+
+
+@pytest.mark.parametrize("err,transient", [
+    (http_error(403, "userRateLimitExceeded"), True), (http_error(403, "rateLimitExceeded"), True),
+    (http_error(403, "insufficientPermissions"), False), (http_error(408), True), (http_error(429), True),
+    (http_error(503), True), (http_error(404), False), (http_error(401), False),
+    (RefreshError("down", retryable=True), True), (RefreshError("invalid_grant"), False),
+    (g.GmailError("x"), False), (AccountNotFound("x"), False), (TimeoutError(), True),
+])
+async def test_only_transient_errors_keep_the_token(app, web, who, box, monkeypatch, err, transient):
+    token = (await mint(app))["token"]
+
+    def fail(**kw):
+        raise err
+
+    with monkeypatch.context() as m:
+        m.setattr(box, "attachment", fail)
+        assert fetch(web, token).status_code == (502 if transient else 410)
+    assert fetch(web, token).status_code == (200 if transient else 403)
+
+
+async def test_rename_and_back_during_failed_fetch_keeps_it_dead(app, web, who, storage, box, monkeypatch):
+    token = (await mint(app))["token"]
+
+    def renames(**kw):
+        storage.rename_account(ALICE, "work", "x")
+        storage.rename_account(ALICE, "x", "work")
+        raise OSError("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(box, "attachment", renames)
+        assert fetch(web, token).status_code == 410
+    assert fetch(web, token).status_code == 403
+
+
+async def test_junk_tokens_do_not_wait_for_a_slot(app, web, who, box, monkeypatch):
+    tokens = [(await mint(app))["token"] for _ in range(2)]
+    orig, started, release = box.attachment, threading.Semaphore(0), threading.Event()
+
+    def blocked(**kw):
+        started.release()
+        assert release.wait(10)
+        return orig(**kw)
+
+    monkeypatch.setattr(box, "attachment", blocked)
+    with web, cf.ThreadPoolExecutor(3) as ex:
+        real = [ex.submit(fetch, web, t) for t in tokens]
+        try:
+            assert all(started.acquire(timeout=5) for _ in tokens)
+            assert ex.submit(fetch, web, "junk.junk").result(timeout=5).status_code == 403
+        finally:
+            release.set()
+        assert [f.result().status_code for f in real] == [200, 200]

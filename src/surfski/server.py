@@ -2548,9 +2548,8 @@ def create_app(
                 token = snd.issue_action(
                     storage, config.state_secret, owner=owner, alias=acct.alias, email=acct.email,
                     purpose=snd.PURPOSE_DOWNLOAD, ttl=snd.DOWNLOAD_TTL_SECONDS, link=link,
-                    # A root part has an empty part_id, and attachment_ids can change per
-                    # fetch, so the filename is the stable fallback.
-                    data={"message_id": message_id, "part": meta["part_id"] or meta["filename"] or attachment,
+                    # Not the caller's ref: Gmail can issue a new attachment_id per fetch.
+                    data={"message_id": message_id, "part": meta["part_id"] or g.ROOT_PART,
                           "sha256": digest, "hd": hd, "link": link, "tries": 0},
                 )
                 url = f"{config.base_url}/attachments/download"
@@ -2558,7 +2557,7 @@ def create_app(
                     "filename": meta["filename"], "mime_type": meta["mime_type"], "size": len(raw),
                     "sha256": digest, "url": url, "method": "POST", "token": token,
                     "expires_in": snd.DOWNLOAD_TTL_SECONDS, "single_use": True,
-                    # The header goes in on stdin: process arguments are visible to other local users.
+                    # The header goes in on stdin, which keeps it out of curl's own arguments.
                     "curl": f"printf 'Authorization: Bearer %s' '{token}' | "
                             f"curl -fsS -X POST -H @- -o OUTPUT_PATH '{url}'",
                 }
@@ -3064,7 +3063,7 @@ def create_app(
 
     if config.attachment_downloads:
         # Own small pool: downloads can't take the worker threads the tools use, and few
-        # large files are in memory at once.
+        # files are fetched at once.
         download_slots = anyio.CapacityLimiter(2)
 
         # POST with the token in a header: link previews and HEAD probes can't use it up, and
@@ -3077,11 +3076,11 @@ def create_app(
                 return PlainTextResponse("missing download token\n", 401,
                                          headers={**no_store, "WWW-Authenticate": "Bearer"})
 
-            def work():
-                p = snd.verify_action(config.state_secret, token.strip(), snd.PURPOSE_DOWNLOAD)
+            def work(p: dict):
                 owner, alias, purpose = p["o"], p["a"], snd.PURPOSE_DOWNLOAD
                 # Claimed before any Gmail call, so parallel requests cause one fetch, not many.
-                data = snd.token_data(storage.consume_action_token(p["n"], owner, alias, purpose, int(time.time())))
+                data = snd.token_data(storage.consume_action_token(
+                    p["n"], owner, alias, purpose, int(time.time()), restorable=True))
                 if (data is None or storage.link_id(owner, alias) != data["link"]
                         or not config.is_allowed(owner, email_verified=True, hd=data.get("hd"))):
                     raise snd.ActionError("refused")
@@ -3094,7 +3093,7 @@ def create_app(
                 except Exception as err:
                     if not isinstance(err, g.GmailError):
                         metrics.gmail_error(err)
-                    if "relink" in str(g.map_google_error(err, alias)):
+                    if not g.is_transient(err) and "relink" in str(g.map_google_error(err, alias)):
                         drop_tokens(owner, alias)
                     if storage.account_exists(owner, alias):
                         write_audit(storage, owner, "attachment_download", alias,
@@ -3112,7 +3111,9 @@ def create_app(
                 return meta, raw
 
             try:
-                meta, raw = await anyio.to_thread.run_sync(work, limiter=download_slots)
+                # Checked before queueing for a slot, so junk tokens never hold up real ones.
+                p = snd.verify_action(config.state_secret, token.strip(), snd.PURPOSE_DOWNLOAD)
+                meta, raw = await anyio.to_thread.run_sync(work, p, limiter=download_slots)
             except snd.ActionError:
                 return PlainTextResponse("this download is invalid, expired or already used; "
                                          "ask Claude for a new one\n", 403, headers=no_store)

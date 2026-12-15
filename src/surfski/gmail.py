@@ -108,9 +108,12 @@ def is_transient(exc: Exception) -> bool:
     """Whether repeating the same Gmail call could succeed."""
     if isinstance(exc, HttpError):
         status = getattr(exc.resp, "status", None)
-        return status == 429 or (isinstance(status, int) and status >= 500)
-    # RefreshError: the mailbox needs relinking. GmailError: our own refusal.
-    return not isinstance(exc, (GmailError, RefreshError, StorageError))
+        if status == 403:  # Gmail also reports (user)rateLimitExceeded as 403
+            return b"ateLimitExceeded" in (exc.content or b"")
+        return status in (408, 429) or (isinstance(status, int) and status >= 500)
+    if isinstance(exc, RefreshError):  # otherwise the mailbox needs relinking
+        return bool(exc.retryable)
+    return not isinstance(exc, (GmailError, StorageError))  # our own refusals
 
 
 def map_google_error(exc: Exception, alias: str) -> GmailError:
@@ -1029,8 +1032,14 @@ def op_send_draft(svc, draft_id: str) -> dict:
     return {"message_id": sent.get("id"), "thread_id": sent.get("threadId")}
 
 
+# Stored ref for a message whose root part is the attachment: its partId is empty.
+ROOT_PART = "\0root"
+
+
 def find_attachment(payload: dict, ref: str) -> dict:
     """Resolve an attachment part by attachmentId, partId or exact filename."""
+    if ref == ROOT_PART and _is_attachment(payload):
+        return payload
     parts = [p for p in _walk(payload) if _is_attachment(p)]
     ref = (ref or "").strip()
     for key in (lambda p: (p.get("body") or {}).get("attachmentId"), lambda p: p.get("partId")):

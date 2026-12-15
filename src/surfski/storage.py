@@ -606,7 +606,7 @@ class Storage:
     def restore_action_token(
         self, nonce: str, owner: str, alias: str, purpose: str, now: int, data: str, link: str
     ) -> bool:
-        """Give back a token consumed for work that failed transiently. Refused if the
+        """Give back a token consumed (restorable) for work that failed transiently. Refused if the
         mailbox was unlinked, relinked or renamed meanwhile, so a killed token stays dead."""
         owner = owner.lower()
         with self._tx() as c:
@@ -614,7 +614,7 @@ class Storage:
                 return False
             cur = c.execute(
                 "UPDATE action_tokens SET used = 0, data = ? WHERE nonce = ? AND owner = ? AND alias = ? "
-                "AND purpose = ? AND used = 1 AND exp >= ?",
+                "AND purpose = ? AND used = 2 AND exp >= ?",
                 (self._seal(owner, data), nonce, owner, alias, purpose, now),
             )
             return cur.rowcount == 1
@@ -645,8 +645,12 @@ class Storage:
             ).fetchone()
         return self._open(owner.lower(), row["data"]) if row else None
 
-    def consume_action_token(self, nonce: str, owner: str, alias: str, purpose: str, now: int) -> str | None:
-        """Atomically mark a matching, unused, unexpired token used; returns its data."""
+    def consume_action_token(
+        self, nonce: str, owner: str, alias: str, purpose: str, now: int, *, restorable: bool = False
+    ) -> str | None:
+        """Atomically mark a matching, unused, unexpired token used; returns its data.
+        `restorable` marks it 2 instead of 1, so restore_action_token can give it back
+        unless something killed it (set it to 1) meanwhile."""
         with self._tx() as c:
             row = c.execute(
                 "SELECT data FROM action_tokens WHERE nonce = ? AND owner = ? AND alias = ? "
@@ -655,8 +659,8 @@ class Storage:
             ).fetchone()
             if not row:
                 return None
-            cur = c.execute("UPDATE action_tokens SET used = 1, data = NULL WHERE nonce = ? AND used = 0",
-                            (nonce,))
+            cur = c.execute("UPDATE action_tokens SET used = ?, data = NULL WHERE nonce = ? AND used = 0",
+                            (2 if restorable else 1, nonce))
             return self._open(owner.lower(), row["data"]) if cur.rowcount == 1 else None
 
     def create_owner_session(self, owner: str, ttl: int, now: int, hd: str | None = None) -> str:
