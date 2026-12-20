@@ -36,7 +36,8 @@ Searches say what they covered. Each result lists the mailboxes that were search
 `in:anywhere` to include them), and for `search_threads` names your other mailboxes.
 `search_all_accounts` lists any mailbox it could not search under `failed`. With
 `include_attachments=true`, each thread also lists its attachments and their `part_id`s, ready for
-`get_attachment` (at most 20 threads per mailbox, since whole messages are fetched).
+`get_attachment` (at most 20 threads per mailbox, since whole messages are fetched). A query that names
+Spam or Trash searches them for the whole query, so `from:bob OR in:spam` also finds Bob's trashed mail.
 
 **Find an address.** `find_contact("Alice")` (or part of an address, or a name in any script, e.g.
 `王伟`) looks through the From/To/Cc/Reply-To headers of your own recent mail in all your mailboxes (or

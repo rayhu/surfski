@@ -389,4 +389,16 @@ async def test_include_attachments_caps_thread_count(config, storage, who):
     await call(app, "search_threads", alias="work", query="x", max_results=50, include_attachments=True)
     await call(app, "search_threads", alias="work", query="x", max_results=50)
     await call(app, "search_all_accounts", query="x", max_results_per_account=25, include_attachments=True)
-    assert seen == [20, 50, 10, 10]
+    assert seen == [20, 50, 20, 20]
+
+
+async def test_unlink_during_empty_search_still_answers(config, storage, who):
+    def per_alias(alias):
+        def lst(**kw):
+            storage.delete_account(ALICE, "work")
+            return {}
+        return StrictGmail({"users.threads.list": lst, "users.threads.get": lambda **kw: {}})
+
+    app = search_app(config, storage, per_alias)
+    r = await call(app, "search_threads", alias="work", query="x")
+    assert r["note"].startswith("No threads matched in 'work' (alice@work.com)")

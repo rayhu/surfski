@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import hashlib
 import hmac
 import html
@@ -2395,7 +2397,8 @@ def create_app(
         r = dict(await gmail_call(owner, alias, "search_threads", f"max={max_results}", fn))
         r["searched"] = [dict(searched)]
         if not r["threads"] and not r.get("next_page_token"):
-            acct = resolve(owner, searched["alias"])
+            # From what was searched, not a fresh lookup: an unlink meanwhile mustn't fail it.
+            acct = SimpleNamespace(**searched)
             others = [x.alias for x in storage.list_accounts(owner) if x.alias != acct.alias]
             r["note"] = empty_search_note(query, acct, others, more=bool(page_token))
         return r
@@ -2412,7 +2415,7 @@ def create_app(
         query names them ('in:anywhere' includes both)."""
         owner = require_owner("search_all_accounts")
         if include_attachments:
-            max_results_per_account = min(max_results_per_account, ATTACHMENT_SEARCH_MAX // 2)
+            max_results_per_account = min(max_results_per_account, ATTACHMENT_SEARCH_MAX)
         accounts = storage.list_accounts(owner)
         if not accounts:
             return {"results": {}, "searched": [],
