@@ -7,6 +7,8 @@ All notable changes to Surfski are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 
 - **`create_attachment_download`** (opt-in, `ATTACHMENT_DOWNLOADS=true`): a single-use, 2-minute download of

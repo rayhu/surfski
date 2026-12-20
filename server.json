@@ -8,11 +8,11 @@
     "url": "https://github.com/rayhu/surfski",
     "source": "github"
   },
-  "version": "0.1.1",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/rayhu/surfski:v0.1.1",
+      "identifier": "ghcr.io/rayhu/surfski:v0.2.0",
       "transport": {
         "type": "streamable-http",
         "url": "http://localhost:{PORT}/mcp"
