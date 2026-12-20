@@ -12,8 +12,9 @@ All notable changes to Surfski are documented here. The format follows
 - **`create_attachment_download`** (opt-in, `ATTACHMENT_DOWNLOADS=true`): a single-use, 2-minute download of
   an attachment's original file, with its size and sha256, for clients that can run `curl`.
 - **`include_attachments`** on `search_threads` and `search_all_accounts`: each thread lists its
-  attachments (message, filename, type, size, `part_id`). Off by default, since it fetches whole messages.
-- Search results list each thread's `message_ids`, and say which mailboxes were searched.
+  attachments (message, filename, type, size, `part_id`). Off by default, since it fetches whole messages;
+  with it on, at most 20 threads per mailbox are returned.
+- Search results list each thread's `message_ids` and the mailboxes that were searched.
 
 ### Changed
 
@@ -21,6 +22,8 @@ All notable changes to Surfski are documented here. The format follows
   Trash were left out unless the query names them, and, for `search_threads`, which of your other
   mailboxes were not searched. `search_all_accounts` lists the mailboxes it could not search and says
   when you have none linked.
+- A query that names Spam or Trash (`in:spam`, `in:trash`, `in:anywhere`) now searches them; the API
+  used to leave them out regardless.
 
 ## [0.1.1] - 2026-12-03
 

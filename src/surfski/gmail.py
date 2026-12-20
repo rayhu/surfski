@@ -513,11 +513,28 @@ def append_signature(body: str, identity: dict) -> str:
 
 
 # Gmail leaves Spam and Trash out of a search unless the query names them.
-_SPAM_TRASH = re.compile(r"(?<![\w:-])(?:in|label):(?:anywhere|spam|trash)\b", re.I)
+_SPAM_TRASH = re.compile(r'(?<![\w:.-])(?:in|label):"?(?:anywhere|spam|trash)"?(?=$|[\s)}])', re.I)
+# Quoted text is a phrase to match, except as the value of in: or label: themselves.
+_PHRASE = re.compile(r'(?<!\bin:)(?<!\blabel:)"[^"]*"', re.I)
 
 
 def searches_spam_trash(query: str) -> bool:
-    return bool(_SPAM_TRASH.search(query or ""))
+    """Whether the query asks for Spam or Trash, not just mentions them: phrases in quotes,
+    'NOT in:spam', '-in:trash' and negated groups such as '-{in:spam}' don't count."""
+    q = _PHRASE.sub(lambda m: " " * len(m.group()), query or "")
+    for m in _SPAM_TRASH.finditer(q):
+        before = q[:m.start()]
+        if before.endswith("-") or re.search(r"(?:^|[\s({])NOT\s+$", before):
+            continue
+        groups: list[bool] = []  # one entry per open group: is it negated?
+        for i, ch in enumerate(before):
+            if ch in "({":
+                groups.append(i > 0 and before[i - 1] == "-")
+            elif ch in ")}" and groups:
+                groups.pop()
+        if not any(groups):
+            return True
+    return False
 
 
 def op_search_threads(
@@ -525,6 +542,9 @@ def op_search_threads(
 ) -> dict:
     users = svc.users()
     kwargs: dict[str, Any] = {"userId": "me", "q": query, "maxResults": max_results}
+    if searches_spam_trash(query):
+        # The API's own default excludes them even if the query names them.
+        kwargs["includeSpamTrash"] = True
     if page_token:
         kwargs["pageToken"] = page_token
     resp = users.threads().list(**kwargs).execute()
