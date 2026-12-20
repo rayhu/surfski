@@ -111,7 +111,8 @@ Ideas from the October 2026 review of public feature requests for multi-account 
 (about 300 comments). Each is a GitHub issue.
 
 - **Never a silent empty result** (#53): every search says which mailboxes it covered and, on zero
-  results, names the linked mailboxes it didn't search.
+  results, names the linked mailboxes it didn't search. Done for `search_threads` and
+  `search_all_accounts`; `find_contact` and `list_events` remain.
 - **Write-identity safeguards** (#54): writes always need an explicit mailbox and never fall back to a
   default; the target mailbox and From are shown first in every confirmation; warn when replying from a
   different identity than the original was sent to.

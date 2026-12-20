@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import hashlib
 import hmac
 import html
@@ -935,6 +937,33 @@ def attachment_detail(r: dict) -> str:
 
 
 # ---------------------------------------------------------------- app factory
+
+
+ATTACHMENT_SEARCH_MAX = 20  # threads per mailbox when include_attachments fetches whole messages
+
+INCLUDE_ATTACHMENTS_HELP = (
+    "Also list each thread's attachments (message_id, filename, mime_type, size, part_id, attachment_id). "
+    f"Fetches whole messages, so it is slower and returns at most {ATTACHMENT_SEARCH_MAX} threads per "
+    "mailbox; leave it off unless you need attachments."
+)
+
+SPAM_TRASH_HINT = "Spam and Trash were left out; add 'in:anywhere' to the query to include them."
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}es"
+
+
+def empty_search_note(query: str, acct, others: list[str], more: bool = False) -> str:
+    """Why a search came back empty, so it isn't mistaken for 'no such email'."""
+    where = f" in '{acct.alias}' ({acct.email})" if acct else ""
+    parts = [f"No more threads matched{where}." if more else f"No threads matched{where}."]
+    if not g.searches_spam_trash(query):
+        parts.append(SPAM_TRASH_HINT)
+    if others:
+        parts.append(f"Your other linked mailboxes were not searched: {', '.join(others)}. "
+                     "Use search_all_accounts to search them all.")
+    return " ".join(parts)
 
 
 def create_app(
@@ -2349,35 +2378,60 @@ def create_app(
         query: Annotated[str, Field(description="Gmail search syntax, e.g. 'from:bob newer_than:7d'")],
         max_results: Annotated[int, Field(ge=1, le=50)] = 10,
         page_token: str | None = None,
+        include_attachments: Annotated[bool, Field(description=INCLUDE_ATTACHMENTS_HELP)] = False,
     ) -> dict:
         """Search threads in one linked account using Gmail query syntax. To find mail
         sent to one of the mailbox's addresses (an alias), use 'deliveredto:<address>'
-        or 'to:<address>'.
+        or 'to:<address>'. Like Gmail, this leaves out Spam and Trash unless the query
+        names them ('in:anywhere' includes both). Each thread lists its message_ids.
         Call list_accounts first if the user hasn't named an account."""
         owner = require_owner("search_threads")
-        return await gmail_call(
-            owner, alias, "search_threads", f"max={max_results}",
-            lambda svc, a: g.op_search_threads(svc, query, max_results, page_token),
-        )
+        if include_attachments:
+            max_results = min(max_results, ATTACHMENT_SEARCH_MAX)
+        searched = {}
+
+        def fn(svc, a):
+            searched.update(alias=a.alias, email=a.email)
+            return g.op_search_threads(svc, query, max_results, page_token, include_attachments)
+
+        r = dict(await gmail_call(owner, alias, "search_threads", f"max={max_results}", fn))
+        r["searched"] = [dict(searched)]
+        if not r["threads"] and not r.get("next_page_token"):
+            # From what was searched, not a fresh lookup: an unlink meanwhile mustn't fail it.
+            acct = SimpleNamespace(**searched)
+            others = [x.alias for x in storage.list_accounts(owner) if x.alias != acct.alias]
+            r["note"] = empty_search_note(query, acct, others, more=bool(page_token))
+        return r
 
     @mcp.tool(annotations={"readOnlyHint": True})
     async def search_all_accounts(
         query: Annotated[str, Field(description="Gmail search syntax")],
         max_results_per_account: Annotated[int, Field(ge=1, le=25)] = 5,
+        include_attachments: Annotated[bool, Field(description=INCLUDE_ATTACHMENTS_HELP)] = False,
     ) -> dict:
         """Run the same Gmail search across all of your linked accounts. Results are
-        grouped by alias; one failing account does not fail the others."""
+        grouped by alias; one failing account does not fail the others, and its error is
+        listed under its alias. Like Gmail, this leaves out Spam and Trash unless the
+        query names them ('in:anywhere' includes both)."""
         owner = require_owner("search_all_accounts")
+        if include_attachments:
+            max_results_per_account = min(max_results_per_account, ATTACHMENT_SEARCH_MAX)
         accounts = storage.list_accounts(owner)
+        if not accounts:
+            return {"results": {}, "searched": [],
+                    "note": "You have no linked mailboxes, so nothing was searched. Call link_account to add one."}
         results: dict[str, Any] = {}
 
         async def one(alias: str):
             try:
                 r = await gmail_call(
                     owner, alias, "search_all_accounts", f"max={max_results_per_account}",
-                    lambda svc, a: g.op_search_threads(svc, query, max_results_per_account, None),
+                    lambda svc, a: g.op_search_threads(
+                        svc, query, max_results_per_account, None, include_attachments),
                 )
                 results[alias] = dict(r)
+                if not r["threads"]:
+                    results[alias]["note"] = empty_search_note(query, None, [])
             except ToolError as e:
                 results[alias] = {"error": str(e)}
 
@@ -2387,7 +2441,21 @@ def create_app(
         emails = {a.alias: a.email for a in accounts}
         for alias, r in results.items():
             r["email"] = emails[alias]
-        return {"results": {k: results[k] for k in sorted(results)}}
+        failed = sorted(k for k, r in results.items() if "error" in r)
+        ok = sorted(k for k in results if k not in failed)
+        out: dict[str, Any] = {"results": {k: results[k] for k in sorted(results)},
+                               "searched": [{"alias": k, "email": emails[k]} for k in ok]}
+        if failed:
+            out["failed"] = failed
+        if not ok:
+            out["note"] = (f"None of your mailboxes could be searched ({', '.join(failed)}); "
+                           "see each one's error.")
+        elif not any(results[k].get("threads") for k in ok):
+            out["note"] = " ".join(
+                [f"No threads matched in any of the {_plural(len(ok), 'mailbox')} searched."]
+                + ([f"These could not be searched: {', '.join(failed)}."] if failed else [])
+                + ([] if g.searches_spam_trash(query) else [SPAM_TRASH_HINT]))
+        return out
 
     @mcp.tool(annotations={"readOnlyHint": True})
     async def find_contact(
