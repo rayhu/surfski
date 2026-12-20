@@ -120,12 +120,14 @@ def test_create_draft_reply_uses_thread():
 
 def test_summarize_thread():
     t = {"id": "t1", "messages": [
-        {"labelIds": ["INBOX"], "snippet": "first", "payload": {"headers": hdrs(Subject="S", From="a@x", Date="D1")}},
-        {"labelIds": ["UNREAD", "INBOX"], "snippet": "last", "payload": {"headers": hdrs(Date="D2")}},
+        {"id": "m1", "labelIds": ["INBOX"], "snippet": "first",
+         "payload": {"headers": hdrs(Subject="S", From="a@x", Date="D1")}},
+        {"id": "m2", "labelIds": ["UNREAD", "INBOX"], "snippet": "last", "payload": {"headers": hdrs(Date="D2")}},
     ]}
     s = g.summarize_thread(t)
     assert s == {"id": "t1", "subject": "S", "from": "a@x", "date": "D2", "snippet": "last",
-                 "label_ids": ["INBOX", "UNREAD"], "message_count": 2}
+                 "label_ids": ["INBOX", "UNREAD"], "message_count": 2,
+                 "message_ids": ["m1", "m2"]}
 
 
 def test_invalid_grant_mapping():

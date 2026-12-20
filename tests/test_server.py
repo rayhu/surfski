@@ -213,3 +213,111 @@ async def test_rename_account_tool(app, who, storage):
     # cannot rename another owner's alias
     with pytest.raises(ToolError, match="no linked account 'secret'"):
         await call(app, "rename_account", old_alias="secret", new_alias="mine")
+
+
+# -- search results explain themselves (#53)
+
+def ListGmail(threads, captured=None):
+    def get(**kw):
+        if captured is not None:
+            captured.append(kw)
+        return threads[kw["id"]]
+    return StrictGmail({
+        "users.threads.list": lambda **kw: {"threads": [{"id": k} for k in threads]},
+        "users.threads.get": get,
+    })
+
+
+def search_app(config, storage, per_alias):
+    storage.upsert_account(ALICE, "work", "alice@work.com", "rt", "s")
+    storage.upsert_account(ALICE, "personal", "alice@gmail.com", "rt", "s")
+    storage.upsert_account(BOB, "secret", "bob@secret.com", "rt", "s")
+    return create_app(config, storage=storage, with_auth=False,
+                      service_factory=lambda owner, alias: per_alias(alias))
+
+
+async def test_empty_search_explains_what_was_searched(config, storage, who):
+    app = search_app(config, storage, lambda alias: ListGmail({}))
+    r = await call(app, "search_threads", alias="work", query="from:carol")
+    assert r["threads"] == [] and r["searched"] == {"alias": "work", "email": "alice@work.com"}
+    note = r["note"]
+    assert "No threads matched in 'work' (alice@work.com)" in note
+    assert "Spam and Trash" in note and "in:anywhere" in note
+    assert "personal" in note and "search_all_accounts" in note
+    assert "secret" not in note  # another owner's mailbox is never named
+
+
+@pytest.mark.parametrize("query", ["in:anywhere carol", "IN:SPAM", "label:trash x", "(in:trash OR in:inbox)"])
+async def test_no_spam_trash_hint_when_the_query_covers_them(config, storage, who, query):
+    app = search_app(config, storage, lambda alias: ListGmail({}))
+    r = await call(app, "search_threads", alias="work", query=query)
+    assert "Spam and Trash" not in r["note"]
+
+
+@pytest.mark.parametrize("query", ["subject:in:spam", "from:a-in:trash", "spam trash"])
+def test_spam_trash_detection_needs_the_operator(query):
+    from surfski import gmail as g
+    assert not g.searches_spam_trash(query)
+
+
+async def test_found_results_have_no_note_and_list_message_ids(config, storage, who):
+    t = {"id": "t1", "messages": [{"id": "m1", "snippet": "hi", "payload": {"headers": []}},
+                                  {"id": "m2", "snippet": "re", "payload": {"headers": []}}]}
+    captured = []
+    app = search_app(config, storage, lambda alias: ListGmail({"t1": t}, captured))
+    r = await call(app, "search_threads", alias="work", query="x")
+    assert "note" not in r and r["threads"][0]["message_ids"] == ["m1", "m2"]
+    assert "attachments" not in r["threads"][0]
+    assert captured[0]["format"] == "metadata"
+
+
+async def test_include_attachments_lists_parts_per_message(config, storage, who):
+    pdf = {"partId": "1", "mimeType": "application/pdf", "filename": "notice.pdf",
+           "body": {"size": 1234, "attachmentId": "A1"}}
+    t = {"id": "t1", "messages": [
+        {"id": "m1", "snippet": "a", "payload": {"mimeType": "multipart/mixed", "headers": [], "parts": [
+            {"partId": "0", "mimeType": "text/plain", "body": {"size": 2, "data": "aGk"}}, pdf]}},
+        {"id": "m2", "snippet": "b", "payload": {"mimeType": "text/plain", "headers": [], "body": {"size": 0}}},
+    ]}
+    captured = []
+    app = search_app(config, storage, lambda alias: ListGmail({"t1": t}, captured))
+    r = await call(app, "search_threads", alias="work", query="has:attachment", include_attachments=True)
+    assert captured[0]["format"] == "full" and "metadataHeaders" not in captured[0]
+    assert r["threads"][0]["attachments"] == [{
+        "message_id": "m1", "filename": "notice.pdf", "mime_type": "application/pdf",
+        "size": 1234, "part_id": "1", "attachment_id": "A1"}]
+    r = await call(app, "search_all_accounts", query="x", include_attachments=True)
+    assert r["results"]["work"]["threads"][0]["attachments"][0]["filename"] == "notice.pdf"
+
+
+async def test_search_all_accounts_explains_empty_and_failed(config, storage, who):
+    from google.auth.exceptions import RefreshError
+
+    def per_alias(alias):
+        if alias == "personal":
+            raise RefreshError("invalid_grant")
+        return ListGmail({})
+
+    app = search_app(config, storage, per_alias)
+    r = await call(app, "search_all_accounts", query="from:carol")
+    assert r["searched"] == ["personal", "work"] and r["failed"] == ["personal"]
+    assert "Spam and Trash" in r["results"]["work"]["note"]
+    assert "relink_account('personal')" in r["results"]["personal"]["error"]
+    assert "No threads matched in any of the 1 mailboxes" in r["note"] and "personal" in r["note"]
+
+
+async def test_search_all_accounts_with_some_results_has_no_top_note(app, who):
+    r = await call(app, "search_all_accounts", query="x")
+    assert "note" not in r and "failed" not in r and r["searched"] == ["personal", "work"]
+
+
+async def test_search_all_accounts_with_no_mailboxes(config, storage, who):
+    app = create_app(config, storage=storage, with_auth=False, service_factory=lambda o, a: None)
+    r = await call(app, "search_all_accounts", query="x")
+    assert r["results"] == {} and "link_account" in r["note"]
+
+
+async def test_empty_next_page_says_no_more(config, storage, who):
+    app = search_app(config, storage, lambda alias: ListGmail({}))
+    r = await call(app, "search_threads", alias="work", query="x", page_token="p2")
+    assert r["note"].startswith("No more threads matched in 'work'")

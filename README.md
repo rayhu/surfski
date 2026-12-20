@@ -24,6 +24,12 @@ Tools: `list_accounts`, `link_account`, `relink_account`, `rename_account`, `unl
 With `SENDING_ENABLED=true` also: `send_draft`, `send_email`, `set_send_policy` (and `forward_message(send=true)`).
 With `ATTACHMENT_DOWNLOADS=true` also: `create_attachment_download`.
 
+Searches say what they covered. Each result names the mailboxes searched and lists every thread's
+`message_ids`. An empty result says so, mentions that Spam and Trash were left out (as in Gmail; add
+`in:anywhere` to include them), and for `search_threads` names your other mailboxes. `search_all_accounts`
+lists any mailbox it could not search. With `include_attachments=true`, each thread also lists its
+attachments and their `part_id`s, ready for `get_attachment`.
+
 With `TRIAGE_ENABLED=true` also: `enable_triage`, `disable_triage`, `mark_read`, `mark_unread`, `star`, `unstar`,
 `archive`, `move_to_inbox`, `apply_label`, `remove_label`, `create_label`, `trash`, `untrash` (see
 [Triage](#triage-opt-in)).

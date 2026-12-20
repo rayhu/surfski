@@ -281,6 +281,8 @@ def summarize_thread(thread: dict) -> dict:
         "snippet": unescape(last.get("snippet") or thread.get("snippet", "")),
         "label_ids": sorted(labels),
         "message_count": len(msgs),
+        # For get_message, get_attachment and create_attachment_download.
+        "message_ids": [m.get("id") for m in msgs if m.get("id")],
     }
 
 
@@ -510,7 +512,17 @@ def append_signature(body: str, identity: dict) -> str:
 # ---------------------------------------------------------------- operations
 
 
-def op_search_threads(svc, query: str, max_results: int, page_token: str | None) -> dict:
+# Gmail leaves Spam and Trash out of a search unless the query names them.
+_SPAM_TRASH = re.compile(r"(?<![\w:-])(?:in|label):(?:anywhere|spam|trash)\b", re.I)
+
+
+def searches_spam_trash(query: str) -> bool:
+    return bool(_SPAM_TRASH.search(query or ""))
+
+
+def op_search_threads(
+    svc, query: str, max_results: int, page_token: str | None, include_attachments: bool = False
+) -> dict:
     users = svc.users()
     kwargs: dict[str, Any] = {"userId": "me", "q": query, "maxResults": max_results}
     if page_token:
@@ -518,12 +530,18 @@ def op_search_threads(svc, query: str, max_results: int, page_token: str | None)
     resp = users.threads().list(**kwargs).execute()
     threads = []
     for t in resp.get("threads", []) or []:
-        full = (
-            users.threads()
-            .get(userId="me", id=t["id"], format="metadata", metadataHeaders=SUMMARY_HEADERS)
-            .execute()
-        )
-        threads.append(summarize_thread(full))
+        # Parts are only in the full format, which is larger but needs no extra request.
+        fmt = {"format": "full"} if include_attachments else {
+            "format": "metadata", "metadataHeaders": SUMMARY_HEADERS}
+        full = users.threads().get(userId="me", id=t["id"], **fmt).execute()
+        summary = summarize_thread(full)
+        if include_attachments:
+            summary["attachments"] = [
+                {"message_id": m.get("id")} | a
+                for m in full.get("messages", []) or []
+                for a in extract_attachments(m.get("payload") or {})
+            ]
+        threads.append(summary)
     return {"threads": threads, "next_page_token": resp.get("nextPageToken")}
 
 
